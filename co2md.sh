@@ -13,6 +13,8 @@ REMOVE_COMMENTS=0
 REMOVE_DOCSTRINGS=0
 MINIFY=0
 FORCE_MINIFY=0
+OUTPUT_TO_STDOUT=0
+REMOVE_PREVIOUS_OUTPUT=0
 PERL_AVAILABLE=0
 ICONV_AVAILABLE=0
 TMP_OUT=""
@@ -91,7 +93,7 @@ emit_completion() {
   local cmd="$2"
   [[ -n "$cmd" ]] || cmd="$COMMAND_NAME"
   local func="_${cmd//[^A-Za-z0-9_]/_}_completion"
-  local options="--help --version --output --root --dry-run --remove-comments --remove-docstrings --minify --force-minify --add-exclude --set-exclude --add-include --set-include --exclude --include --completion"
+  local options="--help --version --output --root --dry-run -o --stdout --remove-previous --remove-comments --remove-docstrings --minify --force-minify --add-exclude --set-exclude --add-include --set-include --exclude --include --completion"
   local shells="bash zsh fish"
 
   case "$shell" in
@@ -133,6 +135,9 @@ _co2md_opts=(
   '--help:Show help information'
   '--version:Show version information'
   '--dry-run:List files without writing output'
+  '(-o --stdout)-o:Write Markdown output to stdout instead of a file'
+  '--stdout:Write Markdown output to stdout instead of a file'
+  '--remove-previous:Remove existing output file before writing'
   '--remove-comments:Strip supported comments'
   '--remove-docstrings:Strip docstrings'
   '--minify:Minify whitespace'
@@ -156,6 +161,8 @@ EOF
 complete -c $cmd -l help -d 'Show help information'
 complete -c $cmd -l version -d 'Show version information'
 complete -c $cmd -l dry-run -d 'List files without writing output'
+complete -c $cmd -s o -l stdout -d 'Write Markdown output to stdout instead of a file'
+complete -c $cmd -l remove-previous -d 'Remove existing output file before writing'
 complete -c $cmd -l remove-comments -d 'Strip supported comments'
 complete -c $cmd -l remove-docstrings -d 'Strip docstrings'
 complete -c $cmd -l minify -d 'Minify whitespace'
@@ -256,6 +263,8 @@ Options:
   --output <path>                Markdown output file (default: code.md)
   --root <path>                  Root directory to scan (default: current working directory)
   --dry-run                      List files only
+  -o, --stdout                   Write Markdown output to stdout instead of a file
+  --remove-previous              Remove existing output file before writing
   --remove-comments              Strip single-line and block comments when supported
   --remove-docstrings            Strip PHPDoc and Python triple-quote docstrings
   --minify                       Light minify: collapse spaces and blank lines
@@ -285,6 +294,8 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --dry-run) DRY_RUN=1; shift;;
+    -o|--stdout) OUTPUT_TO_STDOUT=1; shift;;
+    --remove-previous) REMOVE_PREVIOUS_OUTPUT=1; shift;;
     --remove-comments) REMOVE_COMMENTS=1; shift;;
     --remove-docstrings) REMOVE_DOCSTRINGS=1; shift;;
     --minify) MINIFY=1; shift;;
@@ -612,14 +623,25 @@ total=${#SELECTED[@]}
 idx=0
 
 if (( ! DRY_RUN )); then
-  ensure_output_path "$OUTPUT_PATH"
-  outdir="$(dirname "$OUTPUT_PATH")"
-  if [[ "$outdir" == "." ]]; then
-    outdir="$PWD"
-  elif [[ "$outdir" != /* ]]; then
-    outdir="$PWD/$outdir"
+  if (( REMOVE_PREVIOUS_OUTPUT )); then
+    if [[ -e "$OUTPUT_PATH" ]]; then
+      if [[ -d "$OUTPUT_PATH" ]]; then
+        fail "Output path '$OUTPUT_PATH' is a directory, cannot remove"
+      fi
+      rm -f "$OUTPUT_PATH" || fail "Unable to remove existing output file '$OUTPUT_PATH'"
+    fi
   fi
-  TMP_OUT="$(mktemp "$outdir/co2md.out.XXXXXX")" || fail "Unable to create temporary output file"
+
+  if (( ! OUTPUT_TO_STDOUT )); then
+    ensure_output_path "$OUTPUT_PATH"
+    outdir="$(dirname "$OUTPUT_PATH")"
+    if [[ "$outdir" == "." ]]; then
+      outdir="$PWD"
+    elif [[ "$outdir" != /* ]]; then
+      outdir="$PWD/$outdir"
+    fi
+    TMP_OUT="$(mktemp "$outdir/co2md.out.XXXXXX")" || fail "Unable to create temporary output file"
+  fi
 fi
 
 for rel in "${SELECTED[@]}"; do
@@ -629,7 +651,7 @@ for rel in "${SELECTED[@]}"; do
     continue
   fi
   lang="$(lang_tag "$rel")"
-  {
+  if (( OUTPUT_TO_STDOUT )); then
     printf '# %s\n' "$rel"
     if [[ -n "$lang" ]]; then
       printf '```%s\n' "$lang"
@@ -638,11 +660,27 @@ for rel in "${SELECTED[@]}"; do
     fi
     process_content "$rel" < "$rel"
     printf '\n```\n\n'
-  } >> "$TMP_OUT"
+  else
+    {
+      printf '# %s\n' "$rel"
+      if [[ -n "$lang" ]]; then
+        printf '```%s\n' "$lang"
+      else
+        printf '```\n'
+      fi
+      process_content "$rel" < "$rel"
+      printf '\n```\n\n'
+    } >> "$TMP_OUT"
+  fi
 done
 
 if (( DRY_RUN )); then
   printf 'Would write %d files to %s\n' "$total" "$OUTPUT_PATH" >&2
+  exit 0
+fi
+
+if (( OUTPUT_TO_STDOUT )); then
+  printf 'Emitted %d files to stdout\n' "$total" >&2
   exit 0
 fi
 
